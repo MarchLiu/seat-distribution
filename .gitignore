@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 运行时产物（数据库与日志）
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# 但 stage2-analysis 里的样本日志是教学材料，必须保留（见 .gitattributes/force-add）
+!stage2-analysis/*.log
+
+# 系统杂项
+.DS_Store

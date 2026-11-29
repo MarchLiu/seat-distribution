@@ -1,0 +1,212 @@
+# client stress log | target=http://127.0.0.1:19001 users=300 workers=60 attempts=20000
+SUCCESS lock number=9w001
+SUCCESS lock number=9w018
+SUCCESS lock number=9w022
+SUCCESS lock number=9w028
+SUCCESS lock number=9w024
+SUCCESS lock number=9w032
+SUCCESS lock number=9w008
+SUCCESS lock number=9e001
+SUCCESS lock number=9w037
+SUCCESS lock number=9e006
+SUCCESS lock number=9w010
+SUCCESS lock number=9w020
+SUCCESS lock number=9e008
+SUCCESS lock number=9w016
+SUCCESS lock number=9e012
+SUCCESS lock number=9e017
+SUCCESS lock number=9e020
+SUCCESS lock number=9w039
+SUCCESS lock number=9w012
+SUCCESS lock number=9w025
+SUCCESS lock number=9e009
+SUCCESS lock number=9e003
+SUCCESS lock number=9w014
+SUCCESS lock number=9e004
+SUCCESS lock number=9w023
+SUCCESS lock number=9e029
+SUCCESS lock number=5w006
+SUCCESS lock number=5w008
+SUCCESS lock number=9e039
+SUCCESS lock number=9e033
+SUCCESS lock number=9w003
+SUCCESS lock number=5w017
+SUCCESS lock number=5w019
+SUCCESS lock number=5w020
+SUCCESS lock number=9e028
+SUCCESS lock number=5w001
+SUCCESS lock number=5w024
+SUCCESS lock number=5w030
+SUCCESS lock number=5w010
+SUCCESS lock number=5w032
+SUCCESS lock number=5w034
+SUCCESS lock number=5w037
+SUCCESS lock number=5w035
+SUCCESS lock number=5e001
+SUCCESS lock number=9w031
+SUCCESS lock number=5e005
+SUCCESS lock number=9w034
+SUCCESS lock number=5e007
+SUCCESS lock number=5e006
+SUCCESS lock number=9w033
+SUCCESS lock number=9w017
+SUCCESS lock number=5w023
+SUCCESS lock number=5e022
+SUCCESS lock number=9e013
+SUCCESS lock number=9e016
+SUCCESS lock number=5e019
+SUCCESS lock number=5e026
+SUCCESS lock number=5e030
+SUCCESS lock number=5e029
+SUCCESS lock number=5e028
+SUCCESS lock number=5e033
+SUCCESS lock number=5e034
+SUCCESS lock number=5e040
+SUCCESS lock number=5w015
+SUCCESS lock number=9w007
+SUCCESS lock number=5w003
+SUCCESS lock number=5e036
+SUCCESS lock number=9w013
+SUCCESS lock number=9w027
+SUCCESS lock number=9w021
+SUCCESS lock number=9w005
+SUCCESS lock number=9w019
+SUCCESS lock number=9w011
+SUCCESS lock number=9e019
+SUCCESS lock number=5w028
+SUCCESS lock number=9w004
+SUCCESS lock number=9e007
+SUCCESS lock number=9e038
+SUCCESS lock number=9e040
+SUCCESS lock number=5w005
+SUCCESS lock number=5w011
+SUCCESS lock number=5w014
+SUCCESS lock number=5w021
+SUCCESS lock number=9e034
+SUCCESS lock number=9e027
+SUCCESS lock number=5e008
+SUCCESS lock number=9w026
+SUCCESS lock number=9e018
+SUCCESS lock number=5e011
+SUCCESS lock number=5e020
+SUCCESS lock number=5e018
+SUCCESS lock number=5w040
+SUCCESS lock number=9w009
+SUCCESS lock number=5e031
+SUCCESS lock number=5e027
+SUCCESS lock number=5e037
+SUCCESS lock number=5e039
+SUCCESS lock number=9e005
+SUCCESS lock number=5e012
+SUCCESS lock number=9e022
+SUCCESS lock number=9e036
+SUCCESS lock number=5w004
+SUCCESS lock number=5w022
+SUCCESS lock number=5w025
+SUCCESS lock number=9e037
+SUCCESS lock number=5w022
+SUCCESS lock number=9e014
+SUCCESS lock number=5e010
+SUCCESS lock number=5e014
+SUCCESS lock number=5e035
+SUCCESS lock number=5e038
+SUCCESS lock number=5e009
+SUCCESS lock number=9e027
+SUCCESS lock number=9e011
+SUCCESS lock number=5w002
+SUCCESS lock number=5w027
+SUCCESS lock number=9e032
+SUCCESS lock number=5w029
+SUCCESS lock number=5w039
+SUCCESS lock number=5e017
+SUCCESS lock number=5e024
+SUCCESS lock number=5e015
+SUCCESS lock number=9w029
+SUCCESS lock number=9w040
+SUCCESS lock number=5e025
+SUCCESS lock number=9e024
+SUCCESS lock number=5w016
+SUCCESS lock number=5w018
+SUCCESS lock number=5e002
+SUCCESS lock number=5e023
+SUCCESS lock number=5w007
+SUCCESS lock number=9e023
+SUCCESS lock number=9e025
+SUCCESS lock number=9w036
+SUCCESS lock number=5w036
+SUCCESS lock number=5e004
+SUCCESS lock number=5w033
+SUCCESS lock number=5e003
+SUCCESS lock number=5w013
+SUCCESS lock number=5w012
+SUCCESS lock number=9e002
+SUCCESS lock number=5e032
+SUCCESS lock number=9w002
+SUCCESS lock number=9w030
+SUCCESS lock number=5w031
+SUCCESS lock number=9e030
+SUCCESS lock number=9e026
+SUCCESS lock number=9e014
+SUCCESS lock number=9w035
+SUCCESS lock number=9w006
+SUCCESS lock number=9e015
+SUCCESS lock number=9e021
+SUCCESS lock number=5w038
+SUCCESS lock number=9w038
+SUCCESS lock number=9e010
+SUCCESS lock number=5w026
+SUCCESS lock number=5w040
+SUCCESS lock number=9w015
+SUCCESS lock number=9w035
+SUCCESS lock number=5e015
+SUCCESS lock number=5w009
+SUCCESS lock number=5e013
+SUCCESS lock number=5e016
+SUCCESS lock number=9e030
+SUCCESS lock number=9e035
+SUCCESS lock number=9e035
+SUCCESS lock number=5e021
+SUCCESS lock number=9w013
+SUCCESS lock number=9e025
+SUCCESS lock number=9e031
+SUCCESS lock number=9e031
+SUCCESS lock number=9w019
+SUCCESS lock number=5w038
+SUCCESS lock number=9e031
+SUCCESS lock number=5e020
+SUCCESS lock number=9w040
+SUCCESS lock number=5w038
+SUCCESS lock number=5e016
+SUCCESS lock number=9e021
+SUCCESS lock number=9e031
+SUCCESS lock number=9w015
+SUCCESS lock number=5w031
+SUCCESS lock number=9e031
+SUCCESS lock number=9e021
+SUCCESS lock number=9w038
+SUCCESS lock number=5e010
+SUCCESS lock number=5e016
+SUCCESS lock number=9w004
+CRITICAL oversell number=9w004 status=-1
+CRITICAL oversell number=9w013 status=-1
+CRITICAL oversell number=9w015 status=-1
+CRITICAL oversell number=9w019 status=-1
+CRITICAL oversell number=9w035 status=-1
+CRITICAL oversell number=9w038 status=-1
+CRITICAL oversell number=9w040 status=-1
+CRITICAL oversell number=9e014 status=-1
+CRITICAL oversell number=9e021 status=-2
+CRITICAL oversell number=9e025 status=-1
+CRITICAL oversell number=9e027 status=-1
+CRITICAL oversell number=9e030 status=-1
+CRITICAL oversell number=9e031 status=-4
+CRITICAL oversell number=9e035 status=-1
+CRITICAL oversell number=5w022 status=-1
+CRITICAL oversell number=5w031 status=-1
+CRITICAL oversell number=5w038 status=-2
+CRITICAL oversell number=5w040 status=-1
+CRITICAL oversell number=5e010 status=-1
+CRITICAL oversell number=5e015 status=-1
+CRITICAL oversell number=5e016 status=-2
+CRITICAL oversell number=5e020 status=-1
+SUMMARY success=188 became_zero=138 negative=22 unexpected=0 sqlite_like=0 list_fail=0
