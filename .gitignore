@@ -16,3 +16,6 @@ venv/
 
 # 系统杂项
 .DS_Store
+
+# 工具运行产物
+.cybernetics/
