@@ -34,7 +34,7 @@ DB_PATH = BASE_DIR / "seat-watchdog-fixed.db"
 LOG_PATH = BASE_DIR / "server-watchdog-fixed.log"
 
 SEAT_PREFIXES = ("9w", "9e", "5w", "5e")
-SEATS_PER_PREFIX = 40
+SEATS_PER_PREFIX = 400
 SEED_STATUS = 1
 
 _logger = logging.getLogger("seatlock-guard-fixed")
