@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import random
 import statistics
 import sys
 import threading
@@ -211,8 +212,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="连续多少次请求全部网络失败即判定服务不可达并提前收尾（默认 %(default)s，0=不限）")
     parser.add_argument("--use-proxy", action="store_true",
                         help="使用系统代理环境变量（默认绕过代理直连目标）")
+    parser.add_argument("--delay-ms", type=int, default=0,
+                        help="list 之后、lock 之前的延迟，放大 check-then-act 窗口以复现超卖："
+                             "n>0 固定 n 毫秒；n<0 每次随机 [0,|n|] 毫秒；0 不延迟（默认）")
     parser.add_argument("--log", default=None, help="客户端错误/汇总日志文件路径")
     args = parser.parse_args(argv)
+    delay_ms = args.delay_ms
+    if delay_ms > 0:
+        delay_desc = f" delay_ms={delay_ms}"
+    elif delay_ms < 0:
+        delay_desc = f" delay_ms=随机0~{-delay_ms}ms"
+    else:
+        delay_desc = ""
 
     global USE_PROXY
     USE_PROXY = args.use_proxy
@@ -249,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     budget = Budget(users=args.users, attempts=args.attempts)
     target_counter = [0]
     print(f"[压测] base={base} users={args.users} workers={args.workers} "
-          f"attempts={args.attempts}")
+          f"attempts={args.attempts}" + delay_desc)
 
     outage = Outage(args.max_consecutive_neterr)
     t0 = time.perf_counter()
@@ -280,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
             if not budget.reserve_lock_attempt():
                 budget.finish_iteration(succeeded=False)
                 break
+            if delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)   # list→lock 之间人为拉长 check-then-act 窗口
+            elif delay_ms < 0:
+                time.sleep(random.uniform(0, -delay_ms) / 1000.0)  # 每次独立随机
             st, result, snippet, err, el = post_lock(lock_url, number, args.timeout)
             outage.record(st is None, t0, err)
             succeeded = st == 200 and result == "success"
