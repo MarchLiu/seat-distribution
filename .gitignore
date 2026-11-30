@@ -25,3 +25,4 @@ exercise/client-go/simulate_student_go
 exercise/client-go/.gocache/
 exercise/openresty/logs/
 exercise/openresty/*_temp/
+exercise/openresty/seat-openresty.db*
