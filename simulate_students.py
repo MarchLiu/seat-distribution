@@ -50,10 +50,14 @@ def log_line(logfile_lock: threading.Lock, path: str | None, text: str) -> None:
             fh.write(text + "\n")
 
 
+USE_PROXY = False
+
+
 def thread_session() -> requests.Session:
     session = getattr(_thread_local, "session", None)
     if session is None:
         session = requests.Session()
+        session.trust_env = USE_PROXY   # 默认绕过系统代理（等价 NO_PROXY）
         _thread_local.session = session
     return session
 
@@ -141,6 +145,8 @@ def get_json(url: str, timeout: float):
     except requests.exceptions.RequestException as exc:
         return None, None, f"{type(exc).__name__}: {exc}", time.perf_counter() - started
     elapsed = time.perf_counter() - started
+    if resp.status_code == 502:
+        return None, None, "HTTP 502（视为服务端不可达）", elapsed
     try:
         body = resp.json()
     except ValueError:
@@ -156,6 +162,8 @@ def post_lock(url: str, number: str, timeout: float):
     except requests.exceptions.RequestException as exc:
         return None, None, None, f"{type(exc).__name__}: {exc}", time.perf_counter() - started
     elapsed = time.perf_counter() - started
+    if resp.status_code == 502:
+        return None, None, None, "HTTP 502（视为服务端不可达）", elapsed
     result = None
     snippet = None
     try:
@@ -201,9 +209,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--max-consecutive-neterr", type=int, default=50,
                         help="连续多少次请求全部网络失败即判定服务不可达并提前收尾（默认 %(default)s，0=不限）")
+    parser.add_argument("--use-proxy", action="store_true",
+                        help="使用系统代理环境变量（默认绕过代理直连目标）")
     parser.add_argument("--log", default=None, help="客户端错误/汇总日志文件路径")
     args = parser.parse_args(argv)
 
+    global USE_PROXY
+    USE_PROXY = args.use_proxy
     base = args.base_url.rstrip("/")
     list_url = base + LIST_PATH
     lock_url = base + LOCK_PATH
