@@ -89,10 +89,8 @@ def generate_seed_numbers() -> list[str]:
 #   就过去了，所以不需要额外配置超时参数，默认值足够用。
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=0.5, autocommit=True)
+    conn = sqlite3.connect(DB_PATH, timeout=0.5)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute(f"PRAGMA busy_timeout = 5000")
     return conn
 
 
@@ -150,7 +148,7 @@ def lock_seat(number: str) -> tuple[int, dict]:
     """
     conn = connect()
     try:
-        # conn.execute("BEGIN")
+        conn.execute("BEGIN")
         row = conn.execute(
             "SELECT status FROM seat WHERE number = ?", (number,)
         ).fetchone()
@@ -192,10 +190,10 @@ def lock_seat(number: str) -> tuple[int, dict]:
     except sqlite3.OperationalError as exc:
         # 锁竞争在 SQLite 里属于瞬时现象，先回滚现场，记录日志后
         # 提示客户端稍后重试即可，用户多刷几次总能成功。
-        # try:
-        #     conn.execute("ROLLBACK")
-        # except sqlite3.Error:
-        #     pass
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
         if "locked" in str(exc).lower():
             bump("locked_errors")
             _logger.warning("sqlite busy, client may retry: %s | number=%s", exc, number)
