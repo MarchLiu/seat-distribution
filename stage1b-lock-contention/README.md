@@ -15,7 +15,10 @@ python3 simulate_students.py --base-url http://127.0.0.1:19011 \
     --users 300 --workers 60 --attempts 20000 --log my-lock-run.log
 ```
 
-## 预期现象（教师实测数据，2026-11-30 真实运行）
+## 预期现象（本项目自测数据，2026-11-30 真实运行）
+
+> 说明：本故障是「教学设计的同构故障」——机制参照真实事故中常见的 SQLite 锁争用，
+> 但该机制未在 locklite 上实测；下面的 48% 失败率等数字是**本项目自己的压测结果**，不是外部实测。
 
 - 468 次 lock 请求里 **226 次 HTTP 500**，响应体清一色 `detail: "database is locked"`
 - 服务端 `server.log` 里 233 行 `sqlite busy, client may retry: database is locked` WARNING

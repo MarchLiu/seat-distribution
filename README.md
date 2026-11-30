@@ -61,13 +61,38 @@ seat-distribution/
 
 各目录运行后生成的 `seat.db*` / `server.log` 已在 .gitignore 忽略。
 
-## 如何运行
+## 环境准备（第一次使用必读）
 
-环境：Python 3.11+。压测脚本依赖 `requests`；参考答案（`teacher/server_fixed.py`）另外需要 `fastapi` + `uvicorn`：
+**不要跳过这一步**——不装依赖直接跑压测脚本，第一行就会撞上
+`ModuleNotFoundError: No module named 'requests'`。
+
+仓库用 [uv](https://docs.astral.sh/uv/) 管理环境（Python 3.12+），一条命令就能装好压测所需的全部依赖：
 
 ```bash
-pip install -r requirements.txt
+uv sync   # 自动创建 .venv 并按 uv.lock 安装 requests
 ```
+
+之后每次运行用 `uv run` 代替 `python3`（它会自动使用 `.venv` 里的解释器）：
+
+```bash
+uv run simulate_students.py --help
+```
+
+如果你不用 uv，也可以用 pip 等价安装：
+
+```bash
+pip install requests          # 压测脚本只需要这一个包
+# 或：uv pip install requests
+```
+
+> 说明：`requirements.txt` 里还列了 `fastapi` 和 `uvicorn`——它们**只有教师的参考答案**
+> （`teacher/server_fixed.py`，FastAPI 版）才需要，学生跑压测和三个 stage 的故障服务
+> 完全用不到，不必提前安装。
+
+## 如何运行
+
+环境：Python 3.11+（推荐 3.12，与 `.python-version` 一致）。压测脚本依赖 `requests`；
+参考答案（`teacher/server_fixed.py`）另外需要 `fastapi` + `uvicorn`（见上一节说明）。
 
 ### stage1：超卖（数据错误）
 
@@ -93,6 +118,9 @@ python3 simulate_students.py --base-url http://127.0.0.1:19011 \
 **预期现象**（教师实测，2026-11-30）：468 次 lock 中 **226 次 HTTP 500 `database is locked`**
 （失败率 48%），服务端日志 233 行 `sqlite busy` WARNING，dbstats `locked_errors=233`；
 但数据完全正确（无负数、无超卖）——这次错误是**可见的**。
+
+> ⚠ 如果压测结果显示 lock 请求为 **0 次**却「退出码 0」，那不是跑通了，是座位
+> 早被抢空了——见下方「现场演示注意事项」。
 
 ### stage1c：看门狗误杀（服务不可用）
 
@@ -135,6 +163,89 @@ python3 simulate_students.py --base-url http://127.0.0.1:190XX \
 锁修复版 `locked_errors=0 / retries=0`；看门狗修复版 `unavailable_503=0`
 （watchdog 高峰全部正确跳过，偶发回收因原子替换而对业务零影响）。
 
+## 现场演示注意事项（常见陷阱）
+
+> 这一节写给**现场演示的人**（教师或上台的学生）。以下陷阱全部来自 2026-11-30
+> 的真实演示事故，当时台下观众看到的正是「跑通了」的假象。
+
+### 陷阱：lock 请求 0 次，却「全部符合预期，退出码 0」
+
+**症状**：压测跑完，汇总显示 lock 请求 **0 次**，最后一行却是
+`结果: 全部符合预期，退出码 0` —— 看起来像完美收官，实际上**一个座位都没抢，
+什么都没测到**。
+
+**根因**（两个事实叠加）：
+
+1. 压测脚本每轮**先 GET list，只有看到 `status >= 1` 的座位才会发 lock**。
+   如果座位早已被抢空，客户端会永远空转浏览，直到耗尽 attempts 预算——
+   判定逻辑里没有「至少要有 lock 请求」这一条，于是 0 次 lock 也算「符合预期」。
+2. 座位池**只减不增**：除非删掉 `seat.db*` 重新播种，否则上一轮的 160 个座位
+   不会自己长回来。
+
+**真实事故回放**：上一次压测的进程没杀干净，一直挂在后台。教师 `rm seat.db`
+重启服务的**那一瞬间**，残留客户端立刻发现座位刷新、疯狂重抢——**2.5 秒内抢光
+160 座**（12:43:42–44 的风暴，454 次 POST /lock）。等教师正式开跑时，台下看到的
+是一个空剧场：189 秒、0 次 lock、退出码 0。
+
+### 演示前检查清单（照抄执行）
+
+```bash
+# 1. 杀净残留的压测进程（重中之重！）
+pgrep -f simulate_students && pkill -f simulate_students
+
+# 2. 清库重启服务（以 stage1b 为例）
+cd stage1b-lock-contention && rm -f seat.db* && python3 server.py --port 19011
+
+# 3. 开跑后第一眼就看快照行：
+#    [快照] 座位总数 160，status=0 有 N 个 ...
+#    正常应该是 status=0 有 0 个；如果一上来就大量 status=0（甚至 status<0），
+#    说明库不干净 / 座位已经被抢过 —— 立刻停手，回到第 1 步。
+```
+
+### 参数建议：争用窗口本来就只有几秒
+
+- 160 个座位在 60 workers 下**秒级抢光**，这是设计使然，不是 bug。
+  `--attempts 20000` 的绝大部分预算必然耗在「空转浏览」上——抢到票的学生退场后，
+  剩下的请求本来就是在模拟真实系统里「不停刷新看有没有票」的用户。
+- 想在课堂上演示**更长**的锁争用窗口（比如让学生来得及观察 `database is locked`
+  的发生过程），把 workers 降到 10–20：
+
+```bash
+python3 simulate_students.py --base-url http://127.0.0.1:19011 \
+    --users 300 --workers 15 --attempts 20000 --log my-lock-run.log
+```
+
+- 反过来，要复现 stage1b 的 500 风暴，**不要**降 workers——锁争用恰恰需要
+  足够的并发写压力。
+
+## 重置演示环境：reset-demo.sh
+
+```bash
+./reset-demo.sh            # 杀残留进程 + 删各 stage/teacher 的 seat.db*(含 -wal/-shm)、server.log
+./reset-demo.sh --dry-run  # 只预演，不动手
+./reset-demo.sh --logs     # 同时清理根目录压测日志 *.log
+```
+
+只会终止「命令行是 python/uv、跑 simulate_students.py 或 server*.py、且路径/工作目录在本仓库内」
+的进程（含 19001/19011/19012/19021 端口的服务），不会误杀别的项目；结束时打印各端口占用状态。
+
+### 演示常见坑补充
+
+- 残留压测客户端会在服务重启瞬间抢空座位池 → lock 请求 = 0（见上文）。正确顺序：
+  `pgrep -f simulate_students` 杀净 → `rm -f seat.db*` 重启服务 → 开跑后确认快照行
+  `status=0` 有 160 个。以上一步 `./reset-demo.sh` 即可完成。
+- 锁争用窗口只有几秒：把 `--workers` 降到 10–20 可拉长。
+- 系统有代理时设置 `NO_PROXY=127.0.0.1,localhost`，否则请求会被代理转成 502。
+- **stage1c 压测「看起来卡死」是预期故障，不是脚本 bug**（2026-11-30 实测复现：
+  `--users 300 --workers 60 --attempts 20000`，耗时 46 秒，才 333 次 lock）。看门狗按固定
+  节拍（约每秒）销毁身份快照，重建前所有请求得 503；list 轮询大量失败（实测 11054 次，
+  服务端日志 957 条 503、45 次 "auth snapshot destroyed"），客户端失败后立刻重试，
+  把 attempts 预算空耗在失败的 list 上，进度极慢、终端无输出；最后复核 list 还可能
+  HTTP 500。脚本其实有 `--timeout`（默认 10s），并非无超时，只是请求本身很快失败，
+  所以是「慢速空转」而非挂住。想快速演示可降低 `--attempts`（如 3000）或 `--workers`；
+  低并发（20 workers）时连接速率仍超阈值，但座位 1 秒内被抢完，结果看起来正常。
+  日常判断：看 `server.log` 里 `auth snapshot destroyed` 与大量 503，即为预期现象。
+
 ## 座位模型与 API 约定
 
 - 160 个座位：`9w001..9w040 / 9e001..9e040 / 5w001..5w040 / 5e001..5e040`
@@ -147,6 +258,8 @@ python3 simulate_students.py --base-url http://127.0.0.1:190XX \
 
 - 三个 stage 的 bug 都是**真实**的，不是表演：超卖在 60 线程下必现；锁争用失败率约 48%；
   看门狗在压力下以固定节拍误杀。每次重测前删掉对应目录的 `seat.db*` 重新播种。
+- ⚠ **现场演示前必读「现场演示注意事项」一节**：残留压测进程 + 座位池只减不增
+  会造成「lock 0 次但退出码 0」的假象，查清单里第一条就是 `pkill -f simulate_students`。
 - 压测脚本对所有版本用同一套判定逻辑，exit code 可直接当评分依据：
   非 200/409 响应、status<0、success 计数不一致都会以退出码 1 收场。
 - stage1b 的教学关键是：学生常以为「加事务」就万事大吉——让他们先撞上升级死锁回避

@@ -8,6 +8,7 @@ venv/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.log
 
 # 但 stage2-analysis 里的样本日志是教学材料，必须保留（见 .gitattributes/force-add）
