@@ -19,3 +19,9 @@ venv/
 
 # 工具运行产物
 .cybernetics/
+
+# exercise: Go 客户端构建产物 / OpenResty 运行时目录
+exercise/client-go/simulate_student_go
+exercise/client-go/.gocache/
+exercise/openresty/logs/
+exercise/openresty/*_temp/

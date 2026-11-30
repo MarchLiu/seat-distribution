@@ -29,6 +29,7 @@ import json
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 PG_DSN = os.environ.get("DEMO_PG_DSN", "postgresql:///seat_demo")
+USE_CACHE = os.environ.get("DEMO_PG_CACHE", "1") != "0"  # 0=list 直接查 PG
 POOL_MAX = int(os.environ.get("DEMO_PG_POOL", "20"))
 SEATS = int(os.environ.get("DEMO_SEATS", "300"))
 REFRESH_SEC = float(os.environ.get("DEMO_REFRESH_SEC", "1"))
@@ -58,7 +59,7 @@ def init_db(seats: int) -> None:
                       " number VARCHAR(8) NOT NULL UNIQUE, status INTEGER NOT NULL DEFAULT 1,"
                       " occupy_at TIMESTAMPTZ NULL, owner TEXT NULL)")
             if c.execute("SELECT COUNT(*) FROM seat").fetchone()[0] == 0:
-                c.execute("INSERT INTO seat (number, status) SELECT lpad(i::text, 4, '0'), 1"
+                c.execute("INSERT INTO seat (number, status) SELECT lpad(i::text, greatest(4, length(i::text)), '0'), 1"
                           " FROM generate_series(1, %s) i", (seats,))
         finally:
             c.execute("SELECT pg_advisory_unlock(727001)")
@@ -93,13 +94,20 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 @app.on_event("startup")
 def _startup() -> None:
     init_db(SEATS)  # 多 worker 同时启动：BEGIN IMMEDIATE 串行，幂等
-    refresh_cache()
-    threading.Thread(target=refresher, daemon=True, name="cache-refresh").start()
+    if USE_CACHE:
+        refresh_cache()
+        threading.Thread(target=refresher, daemon=True, name="cache-refresh").start()
 
 
 @app.get("/api/v1/list")
 def list_seats(free: int = 0):
     """free=1 只返回空闲座位（响应随座位被抢而变小）。数据最迟 1 秒延迟。"""
+    if not USE_CACHE:  # DEMO_PG_CACHE=0：每次直接查 PG（对照实验）
+        sql = "SELECT id, number, status FROM seat" + (" WHERE status >= 1" if free else "") + " ORDER BY id"
+        with pool().connection() as c:
+            rows = c.execute(sql).fetchall()
+        return Response(json.dumps([{"id": r[0], "number": r[1], "status": r[2]} for r in rows],
+                                   separators=(",", ":")), media_type="application/json")
     return Response(_blobs["free" if free else "all"], media_type="application/json")
 
 

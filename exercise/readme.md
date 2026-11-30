@@ -161,3 +161,54 @@ uv run simulate_student.py --users 30000
 2026-11-30 22:36:58.199 错误数 0（409 冲突按约定不计入）
 2026-11-30 22:36:58.199 超卖核对：同一座位被多个用户成功锁定 0 个；服务端 status<0 座位 0 个 → 无超卖
 ```
+
+---
+
+## 进阶方案：OpenResty 服务端 + Go 客户端
+
+demo_server 的 Python 版本在压测时有两个瓶颈：服务端（Python 进程处理 HTTP）和客户端（Python 压测脚本本身）。我们在这两端各换了一个更高效的实现，用来观察"换栈"的实际收益。
+
+### OpenResty 服务端（`exercise/openresty/`）
+status、list、lock 三个接口都在 nginx 进程内用 Lua 完成，不经过 Python：
+- `lock`：用 `lua_shared_dict:add()` 原子占座（跨 nginx worker 共享，天然不会超卖）；已被占返回 409，同一 user 重复锁同一座位幂等返回 200，非法编号 404；
+- `list`：worker 0 每秒重建一次预序列化的 JSON 快照（全量 / 仅空闲），其余 worker 直接读共享内存，响应最多滞后约 1 秒，支持 `?free=1`；
+- `status`：静态 HTML（`status.html`），JS 加载后访问 list。
+
+**注意**：这个版本数据只在内存里（`lua_shared_dict`），没有写 SQLite / PG，**重启即重置**，目的是测量服务端的上限，不满足作业的持久化要求；接 PG 的做法见"后续方向"。
+
+```bash
+# 需要先安装 OpenResty（macOS: brew install openresty）
+SEATS=27000 exercise/openresty/start.sh      # 启动，监听 19100；SEATS 缺省 300
+exercise/openresty/start.sh stop             # 停止
+```
+- 重置数据 = 停止后重新启动（reload 会保留共享内存里的数据）；
+- 端口 19100 被占用时先停掉 uvicorn；日志在 `exercise/openresty/logs/error.log`；
+- 启动时若看到 `could not open error log file /opt/homebrew/var/log/nginx/error.log` 的 alert，是 nginx 先尝试默认日志路径，不影响运行。
+
+### Go 客户端（`exercise/client-go/`）
+与 `simulate_student.py` 同协议、同参数、同输出格式（status → list?free=1 → 100ms 延迟 → 随机选座 lock，抢到退出、409 重试；每 10% 输出进度，结束输出总统计与超卖核对）。每个用户一个 goroutine，单进程即可，不需要多进程。
+
+```bash
+cd exercise/client-go
+go build -o simulate_student_go .            # 只需构建一次
+./simulate_student_go --base-url http://127.0.0.1:19100 --users 30000
+```
+参数：`--users`、`--delay-ms`（默认 100）、`--concurrency`（同时在跑的用户数上限，默认 2000）、`--timeout`。选座时在 list 响应上单趟扫描随机选一个空闲座位（水塘抽样），避免完整解析 JSON。
+
+### 实测对比（27000 座位 / 30000 用户，同一台 Mac）
+| 客户端 → 服务端 | 总用时 | qps | tps | 错误 |
+|---|---|---|---|---|
+| Python → uvicorn（sqlite，4 worker） | 18.9s | 6423 | 1429 | 82 |
+| Go → uvicorn（sqlite，4 worker） | 11.9s | 约 11200 | 约 2270 | 0~5 |
+| Python → OpenResty | 13.9s | 10134 | 1935 | 116 |
+| Go → OpenResty | 8.6s | 25933 | 3135 | 0 |
+
+要点：
+- 单独换客户端（Python→Go）qps 约 ×1.75，单独换服务端（uvicorn→OpenResty）约 ×2.3，两者叠加约 ×4，且不出现超卖；
+- **压测客户端本身可能成为瓶颈**：Python 版必须用多进程才能压出上万 qps，并且在高并发建连时偶发 `ClientConnectorError`（与服务端无关，Go 版基本没有）；
+- 以上每组只跑了 1~2 次，存在波动（尤其 Python 客户端），用于看量级，不是严格基准。
+
+### 后续方向
+- 给 OpenResty 版接持久化：用 `ngx.timer` 批量异步写 PG / SQLite，或用 pgmoon 直连 PG 做条件 `UPDATE`；
+- 响应压缩在本机回环上收益有限（压缩与解压都吃 CPU），跨网络压测时才值得预压缩；
+- PG 版（`demo_server_pg.py`）可用 `DEMO_PG_CACHE=0` 让 list 直接查 PG，对比内存 cache 的作用。

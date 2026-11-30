@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>座位状态</title>
+<style>body{font-family:sans-serif;margin:16px}#grid{display:flex;flex-wrap:wrap;gap:6px}
+.seat{width:56px;padding:6px 0;text-align:center;border-radius:4px;font-size:13px;border:1px solid}
+.free{background:#d4f8d4;border-color:#2a9d2a;color:#145214}
+.taken{background:#f8d4d4;border-color:#b33;color:#6b1111;text-decoration:line-through}
+</style></head><body><h2>座位状态</h2>
+<p id="summary">加载中…</p><div id="grid"></div>
+<script>
+async function load(){
+  const r = await fetch('/api/v1/list'); const seats = await r.json();
+  const free = seats.filter(s => s.status >= 1).length;
+  document.getElementById('summary').textContent =
+    '总数 ' + seats.length + '，空闲 ' + free + '，已占用 ' + (seats.length - free) +
+    '（' + new Date().toLocaleTimeString() + '，每 2 秒刷新）';
+  document.getElementById('grid').innerHTML = seats.map(s =>
+    '<div class="seat ' + (s.status >= 1 ? 'free' : 'taken') + '">' + s.number + '</div>').join('');
+}
+load(); setInterval(load, 2000);
+</script></body></html>
