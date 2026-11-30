@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import sys
@@ -34,9 +35,28 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "seat-speed.db"
 LOG_PATH = BASE_DIR / "server-speed.log"
 
-SEAT_PREFIXES = ("9w", "9e", "5w", "5e")
-SEATS_PER_PREFIX = 400
+DEFAULT_SEATS = 300
 SEED_STATUS = 1
+SEATS_HELP = ("座位总数（默认 300，环境变量 SEAT_SEATS）。座位号为不分区的纯数字 "
+              "0001、0002…（超过 9999 自动变 5 位）。仅在 seat 表为空时播种；"
+              "已有数据库改座位数须先重置/清空数据库，否则只会告警不会生效")
+
+
+def env_seats() -> int:
+    return int(os.environ.get("SEAT_SEATS", DEFAULT_SEATS))
+
+
+def check_seats(seats: int) -> int:
+    if not 1 <= seats <= 9_999_999:  # 7 位以内，满足 VARCHAR(8)
+        raise ValueError(f"--seats 必须在 1..9999999 之间，收到 {seats}")
+    return seats
+
+
+def warn_if_seat_mismatch(existing: int, seats: int, logger) -> None:
+    if existing != seats:
+        logger.warning("现有数据库座位数=%d 与 --seats=%d 不一致：不会自动改动数据；"
+                       "要改座位数请先重置/清空数据库（SQLite 删库文件；PG 清空 seat 表或换库）",
+                       existing, seats)
 
 
 def make_logger(name: str, path: Path) -> logging.Logger:
@@ -71,8 +91,9 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def generate_seed_numbers() -> list[str]:
-    return [f"{p}{i:03d}" for p in SEAT_PREFIXES for i in range(1, SEATS_PER_PREFIX + 1)]
+def generate_seed_numbers(seats: int) -> list[str]:
+    """不分区座位号：0001..{seats}，超过 9999 后自然变宽（最多 7 位）。"""
+    return [f"{i:04d}" for i in range(1, check_seats(seats) + 1)]
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +196,7 @@ def watchdog_loop() -> None:
         threading.Thread(target=refresh_snapshot_async, daemon=True).start()
 
 
-NUMBER_RE = re.compile(r"^[95][we]\d{3}$")
+NUMBER_RE = re.compile(r"^\d{4,8}$")
 
 
 def validate_number(number) -> bool:
@@ -194,8 +215,9 @@ class StorageError(Exception):
 
 
 class SqliteStore:
-    def __init__(self, path: Path = DB_PATH):
+    def __init__(self, path: Path = DB_PATH, seats: int | None = None):
         self.path = path
+        self.seats = seats
         self._local = threading.local()
         self._write_lock = threading.Lock()
 
@@ -220,12 +242,17 @@ class SqliteStore:
                 "number VARCHAR(8) NOT NULL UNIQUE, "
                 "status INTEGER NOT NULL DEFAULT 1, "
                 "occupy_at TIMESTAMP NULL)")
-            if conn.execute("SELECT COUNT(*) FROM seat").fetchone()[0] == 0:
+            seats = check_seats(self.seats if self.seats is not None else env_seats())
+            existing = conn.execute("SELECT COUNT(*) FROM seat").fetchone()[0]
+            if existing == 0:
                 conn.execute("BEGIN IMMEDIATE")
                 conn.executemany(
                     "INSERT OR IGNORE INTO seat (number, status) VALUES (?, ?)",
-                    [(n, SEED_STATUS) for n in generate_seed_numbers()])
+                    [(n, SEED_STATUS) for n in generate_seed_numbers(seats)])
                 conn.execute("COMMIT")
+                _logger.info("已播种 %d 个座位", seats)
+            else:
+                warn_if_seat_mismatch(existing, seats, _logger)
         finally:
             conn.close()
         _logger.info("数据库就绪: %s", self.path)
@@ -353,7 +380,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="speed_server (FastAPI + SQLite)")
     parser.add_argument("--port", type=int, default=19014)
     parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--seats", type=int, default=env_seats(), help=SEATS_HELP)
     args = parser.parse_args()
+    try:
+        check_seats(args.seats)
+    except ValueError as exc:
+        parser.error(str(exc))
+    os.environ["SEAT_SEATS"] = str(args.seats)  # 与 PG 版一致，供 SqliteStore.init 读取
     _logger.info("speed_server listening on http://%s:%d", args.host, args.port)
     uvicorn.run(app, host=args.host, port=args.port, access_log=False,
                 log_level="warning", backlog=2048)

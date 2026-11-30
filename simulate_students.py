@@ -23,72 +23,57 @@ import argparse
 import random
 import statistics
 import sys
-import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 
 try:
-    import requests
+    import httpx2
 except ImportError:
-    print("[错误] 缺少依赖 requests：pip install requests 或使用项目 uv 环境")
+    print("[错误] 缺少依赖 httpx2：uv add httpx2 或使用项目 uv 环境")
     sys.exit(2)
+import asyncio
 
 LIST_PATH = "/api/v1/list"
 LOCK_PATH = "/api/v1/lock"
 EXPECTED_STATUSES = frozenset({200, 409})
 SQLITE_MARKERS = ("locked", "busy")
 
-_thread_local = threading.local()
-_print_lock = threading.Lock()
 
-
-def log_line(logfile_lock: threading.Lock, path: str | None, text: str) -> None:
+def log_line(_lock, path: str | None, text: str) -> None:
+    """同步追加写（很短，单事件循环内原子）。"""
     if not path:
         return
-    with logfile_lock:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(text + "\n")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(text + "\n")
 
 
 USE_PROXY = False
-
-
-def thread_session() -> requests.Session:
-    session = getattr(_thread_local, "session", None)
-    if session is None:
-        session = requests.Session()
-        session.trust_env = USE_PROXY   # 默认绕过系统代理（等价 NO_PROXY）
-        _thread_local.session = session
-    return session
 
 
 class Outage:
     """网络层连续失败追踪：任何 HTTP 响应（含 4xx/5xx）都算「服务可达」并清零。"""
 
     def __init__(self, limit: int) -> None:
-        self._lock = threading.Lock()
         self.limit = limit
         self.consecutive = 0
         self.total = 0
         self.first_at = None      # 首次网络异常距压测开始的秒数
         self.first_error = None
         self.tripped_at = None    # 触发提前终止的时点（秒）
-        self.stop = threading.Event()
+        self.stop = asyncio.Event()
 
     def record(self, neterr: bool, t0: float, error: str | None = None) -> None:
-        with self._lock:
-            if not neterr:
-                self.consecutive = 0
-                return
-            self.total += 1
-            self.consecutive += 1
-            if self.first_at is None:
-                self.first_at = time.perf_counter() - t0
-                self.first_error = error
-            if self.limit > 0 and self.consecutive >= self.limit and not self.stop.is_set():
-                self.tripped_at = time.perf_counter() - t0
-                self.stop.set()
+        if not neterr:
+            self.consecutive = 0
+            return
+        self.total += 1
+        self.consecutive += 1
+        if self.first_at is None:
+            self.first_at = time.perf_counter() - t0
+            self.first_error = error
+        if self.limit > 0 and self.consecutive >= self.limit and not self.stop.is_set():
+            self.tripped_at = time.perf_counter() - t0
+            self.stop.set()
 
 
 UNREACHABLE_HINT = ("请确认：1) 服务是否已启动（端口是否正确）；"
@@ -96,10 +81,9 @@ UNREACHABLE_HINT = ("请确认：1) 服务是否已启动（端口是否正确�
 
 
 class Budget:
-    """用户池 + 次数预算，所有变更在单锁内完成。"""
+    """用户池 + 次数预算；纯同步方法，在单事件循环内原子执行（无 await）。"""
 
     def __init__(self, users: int, attempts: int) -> None:
-        self._lock = threading.Lock()
         self.users_initial = users
         self.users_left = users
         self.in_flight = 0
@@ -108,42 +92,38 @@ class Budget:
         self.attempts_used = 0
 
     def start_iteration(self) -> bool:
-        with self._lock:
-            if self.users_left - self.in_flight <= 0 or self.attempts_left <= 0:
-                return False
-            self.attempts_left -= 1
-            self.attempts_used += 1
-            self.in_flight += 1
-            return True
+        if self.users_left - self.in_flight <= 0 or self.attempts_left <= 0:
+            return False
+        self.attempts_left -= 1
+        self.attempts_used += 1
+        self.in_flight += 1
+        return True
 
     def reserve_lock_attempt(self) -> bool:
-        with self._lock:
-            if self.attempts_left <= 0:
-                return False
-            self.attempts_left -= 1
-            self.attempts_used += 1
-            return True
+        if self.attempts_left <= 0:
+            return False
+        self.attempts_left -= 1
+        self.attempts_used += 1
+        return True
 
     def finish_iteration(self, succeeded: bool) -> int:
-        with self._lock:
-            self.in_flight -= 1
-            if succeeded:
-                self.users_left -= 1
-            return self.users_left
+        self.in_flight -= 1
+        if succeeded:
+            self.users_left -= 1
+        return self.users_left
 
     def target_index(self, counter: list[int]) -> int:
-        with self._lock:
-            index = counter[0]
-            counter[0] += 1
-            return index
+        index = counter[0]
+        counter[0] += 1
+        return index
 
 
-def get_json(url: str, timeout: float):
+async def get_json(client: httpx2.AsyncClient, url: str, timeout: float):
     """GET 一次，返回 (status|None, json|None, error_text|None, elapsed)。"""
     started = time.perf_counter()
     try:
-        resp = thread_session().get(url, timeout=timeout)
-    except requests.exceptions.RequestException as exc:
+        resp = await client.get(url, timeout=timeout)
+    except httpx2.HTTPError as exc:
         return None, None, f"{type(exc).__name__}: {exc}", time.perf_counter() - started
     elapsed = time.perf_counter() - started
     if resp.status_code == 502:
@@ -155,12 +135,12 @@ def get_json(url: str, timeout: float):
     return resp.status_code, body, None, elapsed
 
 
-def post_lock(url: str, number: str, timeout: float):
+async def post_lock(client: httpx2.AsyncClient, url: str, number: str, timeout: float):
     """POST 抢座，返回 (status|None, result|None, body_snippet, error_text, elapsed)。"""
     started = time.perf_counter()
     try:
-        resp = thread_session().post(url, json={"number": number}, timeout=timeout)
-    except requests.exceptions.RequestException as exc:
+        resp = await client.post(url, json={"number": number}, timeout=timeout)
+    except httpx2.HTTPError as exc:
         return None, None, None, f"{type(exc).__name__}: {exc}", time.perf_counter() - started
     elapsed = time.perf_counter() - started
     if resp.status_code == 502:
@@ -200,11 +180,11 @@ def split_seats(seats: list):
     return available, occupied, zero_count, negative, negative_numbers
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv):
     parser = argparse.ArgumentParser(description="模拟学生并发浏览/抢座压测")
     parser.add_argument("--base-url", default="http://127.0.0.1:19001")
     parser.add_argument("--users", type=int, default=300, help="虚拟学生数（默认 %(default)s）")
-    parser.add_argument("--workers", type=int, default=30, help="并发线程数（默认 %(default)s）")
+    parser.add_argument("--workers", type=int, default=30, help="并发 asyncio task 数（默认 %(default)s）")
     parser.add_argument("--attempts", type=int, default=20000,
                         help="总次数预算：list 与 lock 各扣 1（默认 %(default)s）")
     parser.add_argument("--timeout", type=float, default=10.0)
@@ -216,7 +196,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="list 之后、lock 之前的延迟，放大 check-then-act 窗口以复现超卖："
                              "n>0 固定 n 毫秒；n<0 每次随机 [0,|n|] 毫秒；0 不延迟（默认）")
     parser.add_argument("--log", default=None, help="客户端错误/汇总日志文件路径")
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+async def amain(args) -> int:
     delay_ms = args.delay_ms
     if delay_ms > 0:
         delay_desc = f" delay_ms={delay_ms}"
@@ -225,20 +208,28 @@ def main(argv: list[str] | None = None) -> int:
     else:
         delay_desc = ""
 
-    global USE_PROXY
-    USE_PROXY = args.use_proxy
     base = args.base_url.rstrip("/")
     list_url = base + LIST_PATH
     lock_url = base + LOCK_PATH
 
-    logfile_lock = threading.Lock()
+    logfile_lock = None
     if args.log:
         with open(args.log, "w", encoding="utf-8") as fh:
             fh.write(f"# client stress log | target={base} users={args.users} "
                      f"workers={args.workers} attempts={args.attempts}\n")
 
     # ---- 开头快照 ----------------------------------------------------------
-    status, seats, err, elapsed = get_json(list_url, args.timeout)
+    limits = httpx2.Limits(max_connections=max(args.workers, 10) + 10,
+                          max_keepalive_connections=max(args.workers, 10) + 10)
+    client = httpx2.AsyncClient(limits=limits, trust_env=USE_PROXY, timeout=args.timeout)
+    try:
+        return await run(args, client, base, list_url, lock_url, logfile_lock, delay_ms, delay_desc)
+    finally:
+        await client.aclose()
+
+
+async def run(args, client, base, list_url, lock_url, logfile_lock, delay_ms, delay_desc) -> int:
+    status, seats, err, elapsed = await get_json(client, list_url, args.timeout)
     if status != 200 or not isinstance(seats, list):
         reason = err or f"HTTP {status}"
         print(f"[错误] 开头 list 快照失败: {reason}")
@@ -268,18 +259,17 @@ def main(argv: list[str] | None = None) -> int:
     list_failures = []     # list 轮询失败
     counters = Counter()
 
-    def worker(worker_id: int) -> None:
+    async def worker(worker_id: int) -> None:
         while not outage.stop.is_set() and budget.start_iteration():
           try:
-            st, seats, err, el = get_json(list_url, args.timeout)
+            st, seats, err, el = await get_json(client, list_url, args.timeout)
             outage.record(st is None, t0, err)
+            counters["list_req"] += 1
             if st is None:
-                with _print_lock:
-                    counters["list_neterr"] += 1
+                counters["list_neterr"] += 1
             if st != 200 or not isinstance(seats, list):
-                with _print_lock:
-                    list_failures.append({"status": st, "error": err})
-                    counters["list_fail"] += 1
+                list_failures.append({"status": st, "error": err})
+                counters["list_fail"] += 1
                 budget.finish_iteration(succeeded=False)
                 continue
             available, occupied, _z, _n, _nn = split_seats(seats)
@@ -292,42 +282,58 @@ def main(argv: list[str] | None = None) -> int:
                 budget.finish_iteration(succeeded=False)
                 break
             if delay_ms > 0:
-                time.sleep(delay_ms / 1000.0)   # list→lock 之间人为拉长 check-then-act 窗口
+                await asyncio.sleep(delay_ms / 1000.0)   # list→lock 之间人为拉长 check-then-act 窗口
             elif delay_ms < 0:
-                time.sleep(random.uniform(0, -delay_ms) / 1000.0)  # 每次独立随机
-            st, result, snippet, err, el = post_lock(lock_url, number, args.timeout)
+                await asyncio.sleep(random.uniform(0, -delay_ms) / 1000.0)  # 每次独立随机
+            st, result, snippet, err, el = await post_lock(client, lock_url, number, args.timeout)
             outage.record(st is None, t0, err)
             succeeded = st == 200 and result == "success"
             rec = {"number": number, "status": st, "result": result,
                    "snippet": snippet, "error": err, "elapsed": el}
-            with _print_lock:
-                outcomes.append(rec)
-                if succeeded:
-                    counters["success"] += 1
-                elif st == 200 and result == "conflict":
-                    counters["conflict200"] += 1
-                elif st == 409:
-                    counters["409"] += 1
-                elif st == 404:
-                    counters["404"] += 1
-                elif st is not None and st >= 500:
-                    counters["5xx"] += 1
-                elif st is None:
-                    counters["neterr"] += 1
-                else:
-                    counters["other"] += 1
+            outcomes.append(rec)
+            if succeeded:
+                counters["success"] += 1
+            elif st == 200 and result == "conflict":
+                counters["conflict200"] += 1
+            elif st == 409:
+                counters["409"] += 1
+            elif st == 404:
+                counters["404"] += 1
+            elif st is not None and st >= 500:
+                counters["5xx"] += 1
+            elif st is None:
+                counters["neterr"] += 1
+            else:
+                counters["other"] += 1
             budget.finish_iteration(succeeded=succeeded)
+          except asyncio.CancelledError:
+            budget.finish_iteration(succeeded=False)
+            raise
           except Exception as exc:  # 兜底：线程内任何意外都不应让压测崩掉
-            with _print_lock:
-                counters["worker_exc"] += 1
-                list_failures.append({"status": None, "error": f"worker异常 {type(exc).__name__}: {exc}"})
+            counters["worker_exc"] += 1
+            list_failures.append({"status": None, "error": f"worker异常 {type(exc).__name__}: {exc}"})
             budget.finish_iteration(succeeded=False)
 
+    async def progress() -> None:
+        while True:
+            await asyncio.sleep(5)
+            done = len(outcomes)
+            print(f"[进度] t={time.perf_counter() - t0:.0f}s lock={done} "
+                  f"success={counters['success']} 冲突={counters['conflict200'] + counters['409']} "
+                  f"剩余预算={budget.attempts_left} 用户池剩余={budget.users_left}", flush=True)
+
     wall_started = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(worker, i) for i in range(args.workers)]
-        for f in futures:
-            f.result()
+    prog = asyncio.create_task(progress())
+    tasks = [asyncio.create_task(worker(i)) for i in range(args.workers)]
+    try:
+        await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        print("\n[中断] 收到 Ctrl+C，输出已有统计报告", flush=True)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        prog.cancel()
     wall = time.perf_counter() - wall_started
 
     # ---- 汇总报告 ----------------------------------------------------------
@@ -341,6 +347,11 @@ def main(argv: list[str] | None = None) -> int:
     if durations:
         print(f"lock 用时(秒) : 平均 {statistics.mean(durations):.4f} / "
               f"最大 {durations[-1]:.4f}")
+    list_total = counters["list_req"]
+    wall_s = max(wall, 1e-9)
+    print(f"QPS(总耗时 {wall:.2f}s): list={list_total / wall_s:.1f} ({list_total} 次) / "
+          f"lock={total / wall_s:.1f} ({total} 次) / "
+          f"总计={(list_total + total) / wall_s:.1f} ({list_total + total} 次)")
     print(f"结果分布      : success={counters['success']} conflict(200)={counters['conflict200']} "
           f"409={counters['409']} 404={counters['404']} 5xx={counters['5xx']} "
           f"网络异常={counters['neterr']} 其他={counters['other']}")
@@ -387,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  HTTP {o['status']} number={o['number']} body={o['snippet']!r} err={o['error']}")
 
     # ---- 运行后核对 --------------------------------------------------------
-    st, seats_after, err, _el = get_json(list_url, args.timeout)
+    st, seats_after, err, _el = await get_json(client, list_url, args.timeout)
     print("---------------- 运行后核对（重新 GET list） ----------------")
     if not isinstance(seats_after, list):
         print(f"[复核] list 失败: {err or f'HTTP {st}'}（服务端不可达/崩溃？无法做一致性核对）")
@@ -424,6 +435,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("结果: 全部符合预期，退出码 0")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    global USE_PROXY
+    USE_PROXY = args.use_proxy
+    try:
+        return asyncio.run(amain(args))
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":
