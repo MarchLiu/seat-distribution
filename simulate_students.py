@@ -58,6 +58,38 @@ def thread_session() -> requests.Session:
     return session
 
 
+class Outage:
+    """网络层连续失败追踪：任何 HTTP 响应（含 4xx/5xx）都算「服务可达」并清零。"""
+
+    def __init__(self, limit: int) -> None:
+        self._lock = threading.Lock()
+        self.limit = limit
+        self.consecutive = 0
+        self.total = 0
+        self.first_at = None      # 首次网络异常距压测开始的秒数
+        self.first_error = None
+        self.tripped_at = None    # 触发提前终止的时点（秒）
+        self.stop = threading.Event()
+
+    def record(self, neterr: bool, t0: float, error: str | None = None) -> None:
+        with self._lock:
+            if not neterr:
+                self.consecutive = 0
+                return
+            self.total += 1
+            self.consecutive += 1
+            if self.first_at is None:
+                self.first_at = time.perf_counter() - t0
+                self.first_error = error
+            if self.limit > 0 and self.consecutive >= self.limit and not self.stop.is_set():
+                self.tripped_at = time.perf_counter() - t0
+                self.stop.set()
+
+
+UNREACHABLE_HINT = ("请确认：1) 服务是否已启动（端口是否正确）；"
+                    "2) 若设置了 HTTP 代理，请 export NO_PROXY=127.0.0.1,localhost 后重试。")
+
+
 class Budget:
     """用户池 + 次数预算，所有变更在单锁内完成。"""
 
@@ -167,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--attempts", type=int, default=20000,
                         help="总次数预算：list 与 lock 各扣 1（默认 %(default)s）")
     parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--max-consecutive-neterr", type=int, default=50,
+                        help="连续多少次请求全部网络失败即判定服务不可达并提前收尾（默认 %(default)s，0=不限）")
     parser.add_argument("--log", default=None, help="客户端错误/汇总日志文件路径")
     args = parser.parse_args(argv)
 
@@ -183,7 +217,18 @@ def main(argv: list[str] | None = None) -> int:
     # ---- 开头快照 ----------------------------------------------------------
     status, seats, err, elapsed = get_json(list_url, args.timeout)
     if status != 200 or not isinstance(seats, list):
-        print(f"[错误] 开头 list 快照失败: {err or f'HTTP {status}'}")
+        reason = err or f"HTTP {status}"
+        print(f"[错误] 开头 list 快照失败: {reason}")
+        if status is None:
+            print("[服务端不可达] 无法连接服务端（压测未开始，发生时点 t=0s）。" + UNREACHABLE_HINT)
+        else:
+            print(f"[错误] 服务端返回异常响应（HTTP {status}），无法取得座位快照，请检查服务状态。")
+        print("\n================ 压测报告 ================")
+        print("lock 请求     : 0 次（未开始）")
+        print(f"网络异常      : {1 if status is None else 0}（服务端不可达/崩溃，发生于开头快照阶段 t=0s）")
+        log_line(logfile_lock, args.log, f"SERVER_UNREACHABLE phase=snapshot error={reason!r}")
+        log_line(logfile_lock, args.log, "SUMMARY aborted=snapshot_failed success=0 unexpected=0")
+        print("结果: 开头快照失败，退出码 1")
         return 1
     _a, _o, zero_before, neg_before, _nn = split_seats(seats)
     print(f"[快照] 座位总数 {len(seats)}，status=0 有 {zero_before} 个，"
@@ -194,13 +239,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[压测] base={base} users={args.users} workers={args.workers} "
           f"attempts={args.attempts}")
 
+    outage = Outage(args.max_consecutive_neterr)
+    t0 = time.perf_counter()
     outcomes = []          # lock 结果: dict
     list_failures = []     # list 轮询失败
     counters = Counter()
 
     def worker(worker_id: int) -> None:
-        while budget.start_iteration():
+        while not outage.stop.is_set() and budget.start_iteration():
+          try:
             st, seats, err, el = get_json(list_url, args.timeout)
+            outage.record(st is None, t0, err)
+            if st is None:
+                with _print_lock:
+                    counters["list_neterr"] += 1
             if st != 200 or not isinstance(seats, list):
                 with _print_lock:
                     list_failures.append({"status": st, "error": err})
@@ -217,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                 budget.finish_iteration(succeeded=False)
                 break
             st, result, snippet, err, el = post_lock(lock_url, number, args.timeout)
+            outage.record(st is None, t0, err)
             succeeded = st == 200 and result == "success"
             rec = {"number": number, "status": st, "result": result,
                    "snippet": snippet, "error": err, "elapsed": el}
@@ -237,6 +290,11 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     counters["other"] += 1
             budget.finish_iteration(succeeded=succeeded)
+          except Exception as exc:  # 兜底：线程内任何意外都不应让压测崩掉
+            with _print_lock:
+                counters["worker_exc"] += 1
+                list_failures.append({"status": None, "error": f"worker异常 {type(exc).__name__}: {exc}"})
+            budget.finish_iteration(succeeded=False)
 
     wall_started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -259,7 +317,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"结果分布      : success={counters['success']} conflict(200)={counters['conflict200']} "
           f"409={counters['409']} 404={counters['404']} 5xx={counters['5xx']} "
           f"网络异常={counters['neterr']} 其他={counters['other']}")
-    print(f"list 轮询失败 : {counters['list_fail']} 次")
+    print(f"list 轮询失败 : {counters['list_fail']} 次"
+          f"（其中网络异常 {counters['list_neterr']} 次）")
+    total_neterr = counters["neterr"] + counters["list_neterr"]
+    print(f"网络异常合计  : {total_neterr} 次（lock {counters['neterr']} + list {counters['list_neterr']}）")
+    if counters["worker_exc"]:
+        print(f"线程内意外异常: {counters['worker_exc']} 次")
+    if outage.total:
+        print(f"[服务端不可达/崩溃] 首次网络异常发生于压测开始后 {outage.first_at:.2f}s "
+              f"（{outage.first_error}）")
+        if outage.tripped_at is not None:
+            print(f"[服务端不可达/崩溃] 连续 {outage.limit} 次请求网络失败，"
+                  f"于 {outage.tripped_at:.2f}s 提前终止压测。" + UNREACHABLE_HINT)
+        log_line(logfile_lock, args.log,
+                 f"SERVER_UNREACHABLE first_at={outage.first_at:.2f}s total={outage.total} "
+                 f"aborted_at={outage.tripped_at} error={outage.first_error!r}")
 
     unexpected = [o for o in outcomes
                   if o["status"] not in EXPECTED_STATUSES or o["status"] is None]
@@ -291,7 +363,11 @@ def main(argv: list[str] | None = None) -> int:
     st, seats_after, err, _el = get_json(list_url, args.timeout)
     print("---------------- 运行后核对（重新 GET list） ----------------")
     if not isinstance(seats_after, list):
-        print(f"[复核] list 失败: {err or f'HTTP {st}'}")
+        print(f"[复核] list 失败: {err or f'HTTP {st}'}（服务端不可达/崩溃？无法做一致性核对）")
+        log_line(logfile_lock, args.log,
+                 f"SUMMARY success={counters['success']} verify_failed=1 unexpected={len(unexpected)} "
+                 f"neterr={total_neterr}")
+        print("结果: 复核失败，退出码 1")
         return 1
     available_after, _occ, zero_after, neg_after, neg_numbers = split_seats(seats_after)
     critical = False
@@ -316,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                f"sqlite_like={len(sqlite_like)} list_fail={counters['list_fail']}")
     log_line(logfile_lock, args.log, summary)
 
-    if critical or unexpected or consistent is False:
+    if critical or unexpected or consistent is False or outage.total or counters["worker_exc"]:
         print("结果: 存在异常（详见上方与日志文件），退出码 1")
         return 1
     print("结果: 全部符合预期，退出码 0")
