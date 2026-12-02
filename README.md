@@ -299,6 +299,10 @@ python3 simulate_students.py --base-url http://127.0.0.1:19011 \
 看门狗误杀来自一次真实雪崩事故复盘（watchdog 按固定节拍销毁身份快照 → 503 风暴），
 教学版做了同构简化（fd 计数→连接速率，2s 节拍→1s），机制保持一致。
 
+# 课后练习
+
+访问 [exercise](exercise/README.md)，完成课后作业。
+
 ## License
 
 MIT © MarchLiu

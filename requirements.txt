@@ -1,4 +1,4 @@
 requests
 fastapi
-uvicorn
+uvicorn[standard]
 psycopg[binary,pool]
