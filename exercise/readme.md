@@ -39,7 +39,19 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ### 安装 go
 
-go 同样也有多种安装渠道
+go 同样也有多种安装渠道，对于 Mac 我们也推荐使用 homebrew
+
+```bash
+brew install go
+```
+
+### openresty
+
+同样，优先从 homebrew 安装 openresty
+
+```bash
+brew install openresty/brew/openresty
+```
 
 ## 订座系统：GUI界面和争取最高可扩展性能
 
