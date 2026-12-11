@@ -683,8 +683,6 @@ client-go 默认 `DisableCompression: true`（不发 Accept-Encoding），所以
 手工验证（本轮）：带/不带 `Accept-Encoding`，全量与 `?free=1`，`gzip -dc` 与 `curl --compressed` 解压后与明文 `cmp` 逐字节一致（270000 座）。
 **未单独补写测试脚本（未测/待补）**：占满后压缩版 `free=1` 解压为 `[]`、`--keep` 重启后压缩缓存与库一致的专项断言（edge.sh 的 `free=[]` 断言走明文）；重建期间半成品快照（靠整体换引用的结构保证，无压力测试）。
 
-### 诚实的未完成项
-- 回环下 gzip 未提速；跨网络收益、`nginx gzip on` 每请求现压对照：**未测**。
-- 占座率 ≥50% 的 409 分档、100 万用户：**未测**。
-- 900000 座 10 万用户的 gzip 长跑：**未测**（只跑了 270000 座 10 万用户）。
-- 每 worker 的 `collectgarbage` 暴露与 shared dict 占用：未做（footprint 已给总量）。
+### 参考资料
+
+这份探索过程的完整叙事已整理为 Astro Starlight 文档站点小书，在线阅读：<https://marchliu.github.io/performance-book/>（书稿源文件随博客仓库维护，见 `marchliu.github.com/_book-src/`）。常见 web framework 的裸性能参数（各梯队 QPS、不同硬件规格对比、选型与压测注意事项）见[附录 A Web 框架裸性能](https://marchliu.github.io/performance-book/appendix/web-framework-bare-performance/)。

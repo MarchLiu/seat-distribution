@@ -303,6 +303,8 @@ python3 simulate_students.py --base-url http://127.0.0.1:19011 \
 
 访问 [exercise](exercise/README.md)，完成课后作业。
 
+练习的性能优化探索过程已整理为 Astro Starlight 文档站点小书《Speed is Not Free》，在线阅读：<https://marchliu.github.io/performance-book/>。书稿源文件随博客仓库维护：[marchliu.github.com/_book-src](https://github.com/MarchLiu/marchliu.github.com/tree/master/_book-src)；其中常见 web framework 裸性能参数参见[附录 A Web 框架裸性能](https://marchliu.github.io/performance-book/appendix/web-framework-bare-performance/)。
+
 ## License
 
 MIT © MarchLiu
